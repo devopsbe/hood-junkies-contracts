@@ -1,0 +1,13 @@
+node_modules/
+.env
+.env.*
+cache/
+artifacts/
+typechain/
+typechain-types/
+coverage/
+coverage.json
+*.pem
+*.key
+.DS_Store
+Thumbs.db

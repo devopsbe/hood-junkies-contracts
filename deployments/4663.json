@@ -1,0 +1,41 @@
+{
+  "network": "robinhood",
+  "chainId": "4663",
+  "deployer": "0xA0545E30eaD4362078466A1AFfA41049aE123109",
+  "admin": "0xA0545E30eaD4362078466A1AFfA41049aE123109",
+  "timestamp": "2026-11-10T08:29:29.371Z",
+  "startBlock": 110743818,
+  "endBlock": 110744457,
+  "contracts": {
+    "JROKToken": "0x9450c313CB8D774b87c4eED23d1d14356427FCd7",
+    "EmissionsManager": "0x0Fd887ac715b35E54BA618FF86c08F3470c0E159",
+    "JunkieRegistry": "0xF0EcdE78a458526E641fF431f344fC00AcD35536",
+    "ERC6551Registry": "0xE2E4D483753c86e4AF76029fFB710165e25d922f",
+    "JunkieWalletImpl": "0x20c4AF2d1599E36ff8379E7d925548E480b16b9c",
+    "Staking": "0xAfA4b49ae0C8ea88a2Bd86dd3C7F7C44d5860990",
+    "Furnace": "0x8dB340841C69ea397656293971e03Fa0AF831c9F",
+    "SaleSplitter": "0xBDb2Aa5f49244c94145e2Dc5396099E7dFdD41e6",
+    "NFT": "0x25A44b169cd2956c003B743C804a2811b393C4Bf"
+  },
+  "implementations": {
+    "JROKToken": "0x7F6BAE0D945B84Ce2565Cce275C5B8D6a8EA3868",
+    "EmissionsManager": "0xE0c5eE334da5415Eb0245DE7be551F6f3A9FAcC6",
+    "JunkieRegistry": "0xF84B1843ac17AD3Fa1b971E824E661B0A39b88eF",
+    "Staking": "0x6567e6F6b43ED60935e22b521f97Fc4d65A627C9",
+    "Furnace": "0xC21E95781EE36b03F460E65a8C6b8DD4842C0bc0"
+  },
+  "payees": {
+    "glyph": "0xc7b88e0d49970607275aa138ce85f5d60b6fa52a",
+    "uncleB": "0xa7ce207e577b7b1ca3ab18f82beeaa63e0335d6f",
+    "ogbe": "0x5355107f02c6c1ffeab373699ba12b8463062e1c",
+    "treasury": "0x3FAc87ba5B77e26b9B638d91cd96c0D1BbBb6402",
+    "furnace": "0x8dB340841C69ea397656293971e03Fa0AF831c9F"
+  },
+  "external": {
+    "weth": "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
+    "swapRouter": "0xcaf681a66d020601342297493863e78c959e5cb2",
+    "positionManager": "0x73991a25c818bf1f1128deaab1492d45638de0d3",
+    "ogPipes": "0x57cb60aac5cbd9ce307f589f2e681e42064b7378",
+    "seaDrop": "0x00005EA00Ac477B1030CE78506496e8C2dE24bf5"
+  }
+}

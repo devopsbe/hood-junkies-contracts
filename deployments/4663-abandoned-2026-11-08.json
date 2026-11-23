@@ -1,0 +1,32 @@
+{
+  "status": "ABANDONED",
+  "reason": "Superseded by the hardened redeploy. Do not point any frontend, drop payout or royalty at these addresses. Staking was never started, no pool was seeded, no ETH moved. 10M JROK sits in this Furnace.",
+  "abandonedAt": "2026-11-10",
+  "network": "robinhood",
+  "chainId": "4663",
+  "deployer": "0xA0545E30eaD4362078466A1AFfA41049aE123109",
+  "timestamp": "2026-11-08T05:23:19.052Z",
+  "contracts": {
+    "JROKToken": "0x9AE9c4d8129e81bfbe9e579B6cd33601c2163e2a",
+    "EmissionsManager": "0xF9dDa8F0A173D4970eB788814baa4796Da63220a",
+    "JunkieRegistry": "0x3EfE87D4DF1520f4124EF22Ff1bbCfd020C93F1b",
+    "ERC6551Registry": "0x266079e447F655e972BBf06d5eDe9FdcbB9076d7",
+    "JunkieWalletImpl": "0x1BECD5C1Ef873Fa4ee28402ec966A8B0D8dB0eC4",
+    "Staking": "0x91c307D19024bE774bd5b416Cf8083A74D29317a",
+    "Furnace": "0x91131E2F451746dB8B816F1102E3d20a66c6d74B",
+    "SaleSplitter": "0x2A50D6Af93a64062a44532f02D87A2246153Ed73",
+    "NFT": "0x25A44b169cd2956c003B743C804a2811b393C4Bf"
+  },
+  "payees": {
+    "glyph": "0xc7b88e0d49970607275aa138ce85f5d60b6fa52a",
+    "uncleB": "0xa7ce207e577b7b1ca3ab18f82beeaa63e0335d6f",
+    "ogbe": "0x5355107f02c6c1ffeab373699ba12b8463062e1c",
+    "treasury": "0x3FAc87ba5B77e26b9B638d91cd96c0D1BbBb6402",
+    "furnace": "0x91131E2F451746dB8B816F1102E3d20a66c6d74B"
+  },
+  "external": {
+    "weth": "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
+    "swapRouter": "0xcaf681a66d020601342297493863e78c959e5cb2",
+    "positionManager": "0x73991a25c818bf1f1128deaab1492d45638de0d3"
+  }
+}
