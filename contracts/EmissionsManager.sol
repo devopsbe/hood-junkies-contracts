@@ -23,7 +23,8 @@ interface IStakingForEmissions {
 /**
  * @title EmissionsManager
  * @notice Sole JROK minter. Reward math from TOKENOMICS.md — no faction / loyalty / war.
- *         Overdrive adds a rarity-base bonus after the 3× cap when the snapshot is still tier 4.
+ *         The 3× cap clips time, stash, and partner tokens. The OG Pipe multiplies after that,
+ *         then the partner NFT boost. Overdrive adds a rarity-base bonus after both.
  */
 contract EmissionsManager is AccessControlUpgradeable, UUPSUpgradeable {
     bytes32 public constant ADMIN_ROLE = keccak256("ADMIN_ROLE");
@@ -80,7 +81,9 @@ contract EmissionsManager is AccessControlUpgradeable, UUPSUpgradeable {
     uint256 public constant CLOCK_BONUS_BPS = 5_000;
 
     // --- Balance ---
-    /// @dev timeHold × stash × ogBoon × partners never pays more than 3× the rarity base.
+    /// @dev timeHold × stash × partner tokens never pay more than 3× the rarity base.
+    ///      The OG Pipe multiplies that clipped rate, then the partner NFT boost.
+    ///      Neither multiplies Overdrive.
     uint256 public constant MAX_BOOST_BPS = 30_000;
     /// @dev Common attempt unit. Charged as nextLevel × this × rarity weight.
     uint256 public constant OVERDRIVE_BASE_COST = 48_000 ether;
@@ -179,7 +182,8 @@ contract EmissionsManager is AccessControlUpgradeable, UUPSUpgradeable {
 
     /**
      * @notice Preview accrued rewards for a stake using TOKENOMICS stack.
-     * @dev Max stack: timeHold × jrokSnapshot × ogBoon × nftBoosters × erc20Boosters × 1/2^epoch.
+     * @dev Stack: timeHold × jrokSnapshot × erc20Boosters, clipped at 3×, then × ogBoon × nftBoosters.
+     *      Overdrive adds a share of the rarity base after the pipe and the NFT boost.
      *      JROK tier reads Staking's snapshot (set at stake / claim / withdraw), not the live balance.
      *      Halving is epoch-split: each second is divided by the divisor of the epoch it was earned in.
      */
@@ -251,18 +255,19 @@ contract EmissionsManager is AccessControlUpgradeable, UUPSUpgradeable {
         return (base * shifts * CLOCK_BONUS_BPS) / 10_000 / getHalvingDivisor(start);
     }
 
-    /// @dev Product is capped at MAX_BOOST_BPS. A level then adds bonus bps of the rarity base when
-    ///      the snapshot is still tier 4. The caller halves and governs this rate. Clock-in does not.
+    /// @dev Time, stash, and partner tokens clip at MAX_BOOST_BPS. The pipe multiplies that
+    ///      result, then the partner NFT boost. A level then adds bonus bps of the rarity base
+    ///      when the snapshot is still tier 4. The caller halves and governs this rate. Clock-in does not.
     function _boostedDailyRate(uint256 tokenId, uint256 totalStakeDuration) internal view returns (uint256) {
         uint256 base = _dailyRate(JunkieRegistry(registry).getRarity(tokenId));
         uint256 dailyRate = (base * getTimeHoldMultiplier(totalStakeDuration)) / 10_000;
         uint256 jrokBal = IStakingForEmissions(staking).jrokBalanceSnapshot(tokenId);
         dailyRate = (dailyRate * getJrokBalanceMultiplier(jrokBal)) / 10_000;
-        dailyRate = (dailyRate * getOgBoonBps(tokenId)) / 10_000;
-        dailyRate = (dailyRate * (10_000 + getNftBoosterBps(tokenId))) / 10_000;
         dailyRate = (dailyRate * (10_000 + getErc20BoosterBps(tokenId))) / 10_000;
         uint256 cap = (base * MAX_BOOST_BPS) / 10_000;
         if (dailyRate > cap) dailyRate = cap;
+        dailyRate = (dailyRate * getOgBoonBps(tokenId)) / 10_000;
+        dailyRate = (dailyRate * (10_000 + getNftBoosterBps(tokenId))) / 10_000;
 
         uint256 level = IStakingForEmissions(staking).overdriveLevel(tokenId);
         if (level > 0 && jrokBal >= JROK_TIER_4) {

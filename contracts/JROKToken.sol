@@ -7,6 +7,11 @@ import "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol"
 import "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 
+interface IJunkieMover {
+    function isTBAAccount(address account) external view returns (bool);
+    function furnace() external view returns (address);
+}
+
 /**
  * @title JROKToken
  * @notice Junkie Rock ($JROK) — 889M hard cap (10M LP premint + 879M staking budget), ERC20Votes.
@@ -25,19 +30,29 @@ contract JROKToken is
     bytes32 public constant UPGRADER_ROLE = keccak256("UPGRADER_ROLE");
 
     uint256 public constant MAX_SUPPLY = 889_000_000 ether;
+    address public constant BURN_ADDRESS = 0x000000000000000000000000000000000000dEaD;
 
     mapping(string => uint256) public allocations;
     mapping(string => uint256) public allocationsMinted;
     /// @dev Once true, updateAllocations and new MINTER_ROLE grants are disabled forever.
     bool public allocationsFrozen;
+    /// @dev Set once to the Staking proxy. The only address that may move locked JROK.
+    address public mover;
 
     event AdminMinted(address indexed to, uint256 amount, string allocationType);
     event AllocationsFrozen();
+    event MoverSet(address indexed mover);
+    event JrokMoved(address indexed from, address indexed to, uint256 amount);
 
     error MaxSupplyExceeded();
     error AllocationExceeded(string allocationType);
     error InvalidAllocation();
     error AllocationsAreFrozen();
+    error MoverAlreadySet();
+    error NotMover();
+    error MoveNotAllowed();
+    error ZeroAmount();
+    error ZeroAddress();
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -106,6 +121,26 @@ contract JROKToken is
 
     function unpause() external onlyRole(ADMIN_ROLE) {
         _unpause();
+    }
+
+    /// @notice One-time pointer at Staking. A second call reverts.
+    function setMover(address next) external onlyRole(ADMIN_ROLE) {
+        if (mover != address(0)) revert MoverAlreadySet();
+        if (next == address(0)) revert ZeroAddress();
+        mover = next;
+        emit MoverSet(next);
+    }
+
+    /// @notice Staking moves JROK between Junkie Wallets, or from a Junkie Wallet to the Furnace or the burn address.
+    ///         Cannot send to a holder, a pool, or any other address. Cannot pull from the Furnace.
+    function moveBetween(address from, address to, uint256 amount) external {
+        if (msg.sender != mover) revert NotMover();
+        if (amount == 0) revert ZeroAmount();
+        if (!IJunkieMover(mover).isTBAAccount(from)) revert MoveNotAllowed();
+        bool toWallet = IJunkieMover(mover).isTBAAccount(to);
+        if (!toWallet && to != IJunkieMover(mover).furnace() && to != BURN_ADDRESS) revert MoveNotAllowed();
+        _transfer(from, to, amount);
+        emit JrokMoved(from, to, amount);
     }
 
     function _update(address from, address to, uint256 value)

@@ -1,10 +1,7 @@
 /**
- * Gate 2. Open the JROK/WETH pool from the Furnace's 10M JROK and SEED_ETH of the ETH it holds,
- * then grow the pool's price oracle so the 30-minute average cannot be shortened by spam.
- *   SEED_ETH=5 npx hardhat run scripts/seed-furnace.js --network robinhood
- * SEED_ETH has no default: it sets the launch price (10,000,000 JROK per SEED_ETH).
- * Send the Furnace SEED_ETH plus any earmark first. Both in one run:
- *   EARMARK_RESERVE_ETH=3 EARMARK_TREASURY_ETH=2  → furnace.earmark(3 ether, 2 ether)
+ * Gate 2. Open the JROK/WETH pool from SEED_JROK and SEED_ETH, then grow the oracle.
+ *   CONFIRM_GATE2=launch SEED_JROK=2724000 SEED_ETH=0.077 npx hardhat run scripts/seed-furnace.js --network robinhood
+ * Neither amount has a default. This script does not earmark and does not stoke.
  * Safe to rerun: a seeded Furnace skips straight to the oracle, which resumes where it stopped.
  */
 const { ethers } = require("hardhat");
@@ -19,13 +16,21 @@ const balanceWithWeth = async (weth, a) =>
   (await ethers.provider.getBalance(a)) +
   (await (await ethers.getContractAt(["function balanceOf(address) view returns (uint256)"], weth)).balanceOf(a));
 
+/** Base fee on this chain moves. Bid above the latest block so a spike does not stall the run. */
+async function feeOverrides() {
+  const block = await ethers.provider.getBlock("latest");
+  const base = block.baseFeePerGas ?? 0n;
+  const tip = 2_000_000n;
+  return { maxFeePerGas: base * 2n + tip, maxPriorityFeePerGas: tip };
+}
+
 /** Grow the pool's observation buffer to `slots` in batches. Anyone can call this; it resumes. */
 async function growOracle(poolAddress, signer, { slots = ORACLE_SLOTS, batch = 500, log = console.log } = {}) {
   const pool = await ethers.getContractAt(POOL_ABI, poolAddress, signer);
   let next = Number((await pool.slot0()).observationCardinalityNext);
   while (next < slots) {
     next = Math.min(next + batch, slots);
-    await (await pool.increaseObservationCardinalityNext(next)).wait();
+    await (await pool.increaseObservationCardinalityNext(next, await feeOverrides())).wait();
     log(`Oracle slots: ${next} of ${slots}`);
   }
 }
@@ -35,7 +40,7 @@ async function growOracle(poolAddress, signer, { slots = ORACLE_SLOTS, batch = 5
  * If someone opened the pool first at another price and it is empty, move it back for free.
  * @returns {Promise<string>} the pool address
  */
-async function seedFurnace(info, seedWeth, signer, { slots = ORACLE_SLOTS, holdBack = 0n, log = console.log } = {}) {
+async function seedFurnace(info, seedWeth, signer, { slots = ORACLE_SLOTS, holdBack = 0n, jrokAmount = LP_PREMINT, skipOracle = false, log = console.log } = {}) {
   const k = await attach(info);
   const furnace = k.furnace.connect(signer);
   const { JROKToken: jrok, Furnace: furnaceAddr } = info.contracts;
@@ -49,13 +54,15 @@ async function seedFurnace(info, seedWeth, signer, { slots = ORACLE_SLOTS, holdB
   const price = (await ethers.provider.getFeeData()).gasPrice ?? 0n;
   const need = BigInt(Math.max(slots - grown, 0)) * SLOT_GAS * price;
   const have = await ethers.provider.getBalance(signer.address);
-  if (have < need) {
+  if (!skipOracle && have < need) {
     throw new Error(`Growing the oracle to ${slots} slots costs about ${ethers.formatEther(need)} ETH; ${signer.address} holds ${ethers.formatEther(have)}. Nothing was sent.`);
   }
 
   if (!seeded) {
     if (!(await k.registry.rarityFrozen())) throw new Error("Rarity is not frozen (Gate 2). The pool was not seeded.");
-    if ((await k.jrok.balanceOf(furnaceAddr)) < LP_PREMINT) throw new Error("The Furnace does not hold the 10M JROK premint.");
+    if ((await k.jrok.balanceOf(furnaceAddr)) < jrokAmount) {
+      throw new Error(`The Furnace does not hold ${ethers.formatEther(jrokAmount)} JROK.`);
+    }
     if ((await balanceWithWeth(weth, furnaceAddr)) < seedWeth + holdBack) {
       throw new Error(
         `The Furnace needs ${ethers.formatEther(seedWeth)} ETH to seed` +
@@ -65,7 +72,7 @@ async function seedFurnace(info, seedWeth, signer, { slots = ORACLE_SLOTS, holdB
     }
     if ((await k.staking.stakingStartTime()) === 0n) log("Note: staking is not started yet. Start it the same day.");
 
-    const target = sqrtPriceFor(jrok, weth, LP_PREMINT, seedWeth);
+    const target = sqrtPriceFor(jrok, weth, jrokAmount, seedWeth);
     const npm = await ethers.getContractAt(["function factory() view returns (address)"], info.external.positionManager);
     const factory = await ethers.getContractAt(["function getPool(address,address,uint24) view returns (address)"], await npm.factory());
     const existing = await factory.getPool(jrok, weth, FEE_TIER);
@@ -82,15 +89,15 @@ async function seedFurnace(info, seedWeth, signer, { slots = ORACLE_SLOTS, holdB
         await (await recentre.recentre(existing, target)).wait();
       }
     }
-    const [a0, a1] = isJrokToken0(jrok, weth) ? [LP_PREMINT, seedWeth] : [seedWeth, LP_PREMINT];
-    await (await furnace.seed(target, LP_PREMINT, seedWeth, (a0 * 99n) / 100n, (a1 * 99n) / 100n)).wait();
-    log(`Seeded: 10,000,000 JROK against ${ethers.formatEther(seedWeth)} ETH. LP position ${await furnace.lpTokenId()}.`);
+    const [a0, a1] = isJrokToken0(jrok, weth) ? [jrokAmount, seedWeth] : [seedWeth, jrokAmount];
+    await (await furnace.seed(target, jrokAmount, seedWeth, (a0 * 99n) / 100n, (a1 * 99n) / 100n, await feeOverrides())).wait();
+    log(`Seeded: ${ethers.formatEther(jrokAmount)} JROK against ${ethers.formatEther(seedWeth)} ETH. LP position ${await furnace.lpTokenId()}.`);
   } else {
     log("The Furnace is already seeded. Continuing with the oracle.");
   }
 
   const pool = await furnace.pool();
-  await growOracle(pool, signer, { slots, log });
+  if (!skipOracle) await growOracle(pool, signer, { slots, log });
   return pool;
 }
 
@@ -107,20 +114,19 @@ async function earmark(info, reserve, toTreasury, signer) {
 }
 
 async function main() {
-  if (!process.env.SEED_ETH) throw new Error("SEED_ETH is required: the ETH side of the pool. There is no default.");
+  if (process.env.CONFIRM_GATE2 !== "launch") {
+    throw new Error("Refusing to seed. Gate 2 runs on trap launch day. Set CONFIRM_GATE2=launch.");
+  }
+  if (!process.env.SEED_ETH) throw new Error("SEED_ETH is required. There is no default.");
+  if (!process.env.SEED_JROK) throw new Error("SEED_JROK is required. There is no default.");
   const [signer] = await ethers.getSigners();
   const info = await loadDeployment();
-  const { EARMARK_RESERVE_ETH: r, EARMARK_TREASURY_ETH: t } = process.env;
-  const holdBack = r && t ? ethers.parseEther(r) + ethers.parseEther(t) : 0n;
-  const pool = await seedFurnace(info, ethers.parseEther(process.env.SEED_ETH), signer, { holdBack });
+  const pool = await seedFurnace(info, ethers.parseEther(process.env.SEED_ETH), signer, {
+    jrokAmount: ethers.parseEther(process.env.SEED_JROK),
+  });
   console.log(`Pool ${pool} is seeded and its oracle is grown.`);
-
-  if (r && t) {
-    await earmark(info, ethers.parseEther(r), ethers.parseEther(t), signer);
-    console.log(`Earmarked ${r} ETH to the reserve and ${t} ETH to the treasury.`);
-  }
 }
 
 if (require.main === module) cli(main);
 
-module.exports = { seedFurnace, growOracle, earmark, ORACLE_SLOTS, SLOT_GAS };
+module.exports = { seedFurnace, growOracle, feeOverrides, earmark, ORACLE_SLOTS, SLOT_GAS };

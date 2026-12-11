@@ -108,10 +108,42 @@ describe("EmissionsManager", function () {
     expect(await emissions.getNftBoosterBps(1)).to.equal(4_000n);
   });
 
-  it("caps the total boost at 3× base", async function () {
-    await stakingMock.setOgBoonBps(43_750); // both pipes
+  it("multiplies a 2× stash by both pipes after the cap", async function () {
+    await stakingMock.setOgBoonBps(43_750); // both pipes, 4.375×
     await stakingMock.setJrokBalanceSnapshot(1, ethers.parseEther("25000")); // 2×
-    expect(await emissions.boostedDailyRate(1, 0)).to.equal(ethers.parseEther("180"));
+    // 60 × 2 × 4.375 = 525. The 2× stash is under the cap, so the pipe is not clipped.
+    expect(await emissions.boostedDailyRate(1, 0)).to.equal(ethers.parseEther("525"));
+  });
+
+  it("multiplies a stack already on the 3× cap by the pipe", async function () {
+    await stakingMock.setOgBoonBps(43_750);
+    await stakingMock.setJrokBalanceSnapshot(1, ethers.parseEther("25000")); // 2×
+    const year = 365 * 24 * 3600; // time-hold 2×, so 2 × 2 clips to 3
+    // 60 × 3 × 4.375 = 787.5. The NFT boost is still 0.
+    expect(await emissions.boostedDailyRate(1, year)).to.equal(ethers.parseEther("787.5"));
+  });
+
+  it("multiplies a capped stack by the partner NFT boost", async function () {
+    await stakingMock.setJrokBalanceSnapshot(1, ethers.parseEther("25000")); // 2×
+    await stakingMock.setNftBoosterBps(4_000); // +40%, after the clip
+    await stakingMock.setErc20BoosterBps(1_500); // +15%, inside the clip
+    const year = 365 * 24 * 3600; // 2 × 2 × 1.15 clips to 3, then × 1.4 = 4.2
+    expect(await emissions.boostedDailyRate(1, year)).to.equal(ethers.parseEther("252"));
+  });
+
+  it("multiplies a capped stack by both pipes and the NFT boost", async function () {
+    await stakingMock.setOgBoonBps(43_750);
+    await stakingMock.setJrokBalanceSnapshot(1, ethers.parseEther("25000"));
+    await stakingMock.setNftBoosterBps(4_000);
+    const year = 365 * 24 * 3600; // 3 × 4.375 × 1.4 = 18.375
+    expect(await emissions.boostedDailyRate(1, year)).to.equal(ethers.parseEther("1102.5"));
+  });
+
+  it("clips a no-pipe stack at 3× base", async function () {
+    await stakingMock.setJrokBalanceSnapshot(1, ethers.parseEther("25000")); // 2×
+    await stakingMock.setErc20BoosterBps(1_500); // +15%
+    const year = 365 * 24 * 3600; // 2 × 2 × 1.15 = 4.6, clipped to 180
+    expect(await emissions.boostedDailyRate(1, year)).to.equal(ethers.parseEther("180"));
   });
 
   it("sets staking and registry once", async function () {

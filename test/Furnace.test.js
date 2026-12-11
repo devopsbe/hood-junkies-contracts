@@ -246,6 +246,46 @@ describe("Furnace", function () {
     await expect(furnace.connect(keeper).defend(LOW_FLOORS[0])).to.be.revertedWithCustomError(furnace, "NothingToDefend");
   });
 
+  it("holds the depth reserve out of stoke and releases a matched pair", async function () {
+    await furnace.setTreasury(TREASURY);
+    await furnace.setDex(await router.getAddress(), await npm.getAddress(), 3000, -887220, 887220);
+    const f = await furnace.getAddress();
+    await jrok.mint(f, ethers.parseEther("15000"));
+    await owner.sendTransaction({ to: f, value: ethers.parseEther("15") });
+    await furnace.seed(sqrtPrice(1000n), ethers.parseEther("10000"), ethers.parseEther("10"), 1n, 1n);
+
+    const jLeft = await jrok.balanceOf(f);
+    const wLeft = await weth.balanceOf(f);
+    expect(jLeft).to.be.gt(ethers.parseEther("4999"));
+    expect(wLeft).to.be.gt(ethers.parseEther("4"));
+    await expect(furnace.setDepthReserve(jLeft, wLeft)).to.not.be.reverted;
+    expect(await furnace.reservedJrok()).to.equal(jLeft);
+    expect(await furnace.reservedDepthWeth()).to.equal(wLeft);
+    expect(await furnace.reserveWeth()).to.equal(0n);
+    await expect(furnace.connect(keeper).stoke(...FLOORS)).to.be.revertedWithCustomError(furnace, "NothingToStoke");
+
+    await owner.sendTransaction({ to: f, value: ethers.parseEther("1") });
+    await furnace.connect(keeper).stoke(...FLOORS);
+    expect(await furnace.reservedJrok()).to.equal(jLeft);
+    expect(await jrok.balanceOf(f)).to.be.gte(jLeft);
+
+    const poolBefore = await jrok.balanceOf(await furnace.pool());
+    const release = ethers.parseEther("1000");
+    await furnace.releaseDepth(release);
+    expect(await furnace.reservedJrok()).to.be.lt(jLeft);
+    expect(await furnace.reservedJrok()).to.be.gte(jLeft - release);
+    expect(await jrok.balanceOf(await furnace.pool())).to.be.gt(poolBefore);
+    const reservedAfter = await furnace.reservedJrok();
+    const depthWeth = await furnace.reservedDepthWeth();
+    const freeJ = (await jrok.balanceOf(f)) - reservedAfter;
+    const freeW = (await weth.balanceOf(f)) - depthWeth;
+    if (freeJ > 0n || freeW > 0n) await furnace.connect(keeper).stoke(...FLOORS);
+    expect(await furnace.reservedJrok()).to.equal(reservedAfter);
+    expect(await furnace.reservedDepthWeth()).to.equal(depthWeth);
+    await expect(furnace.releaseDepth(jLeft)).to.be.revertedWithCustomError(furnace, "NothingToRelease");
+    await expect(furnace.setDepthReserve(1, 1)).to.be.revertedWithCustomError(furnace, "AlreadySet");
+  });
+
   it("stamps price vs seed into the EmissionsManager governor", async function () {
     await wireAndSeed();
     const EM = await ethers.getContractFactory("EmissionsManager");

@@ -118,6 +118,12 @@ contract Furnace is IFurnace, AccessControlUpgradeable, ReentrancyGuardUpgradeab
     /// @dev Appended storage. Pool tick at seed (the governor's 100% mark) and the one-shot earmark flag.
     int24 public seedTick;
     bool public earmarked;
+    /// @dev Appended storage. Premint and mint ETH held for later releases. `stoke` cannot spend these.
+    uint256 public reservedJrok;
+    uint256 public reservedDepthWeth;
+    uint256 public seededJrok;
+    uint256 public seededWeth;
+    bool public depthReserved;
 
     event JROKCollected(address indexed from, uint256 amount);
     event ETHReceived(address indexed from, uint256 amount);
@@ -133,6 +139,8 @@ contract Furnace is IFurnace, AccessControlUpgradeable, ReentrancyGuardUpgradeab
     event TreasuryPaid(address indexed treasury, uint256 amount);
     event TreasuryPaymentDeferred(uint256 amount);
     event DeepenSkipped(uint256 jrokHeld, uint256 wethHeld);
+    event DepthReserved(uint256 jrokAmount, uint256 wethAmount);
+    event DepthReleased(uint256 jrokAmount, uint256 wethAmount);
 
     error ZeroAddress();
     error DexNotSet();
@@ -149,6 +157,9 @@ contract Furnace is IFurnace, AccessControlUpgradeable, ReentrancyGuardUpgradeab
     error PoolPriceMismatch();
     error FloorRequired();
     error PriceOutOfBand();
+    error DepthNotReserved();
+    error NothingToRelease();
+    error RatioShort();
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -267,9 +278,40 @@ contract Furnace is IFurnace, AccessControlUpgradeable, ReentrancyGuardUpgradeab
         );
         totalDeepenedJrok += jrokAmount;
         totalDeepenedWeth += wethAmount;
+        seededJrok = jrokAmount;
+        seededWeth = wethAmount;
         seedPriceX96 = _priceX96();
         pilotLightUntil = block.timestamp + PILOT_LIGHT_PERIOD;
         emit Seeded(pool, lpTokenId, jrokAmount, wethAmount);
+    }
+
+    /// @notice Once, after seed. Holds leftover premint and mint ETH out of `stoke`.
+    function setDepthReserve(uint256 jrokAmount, uint256 wethAmount) external onlyRole(ADMIN_ROLE) nonReentrant {
+        if (lpTokenId == 0) revert NotSeeded();
+        if (depthReserved) revert AlreadySet();
+        _wrapAll();
+        if (jrokAmount > jrok.balanceOf(address(this))) revert NotEnoughFreeWeth();
+        if (wethAmount > _freeWeth()) revert NotEnoughFreeWeth();
+        reservedJrok = jrokAmount;
+        reservedDepthWeth = wethAmount;
+        depthReserved = true;
+        emit DepthReserved(jrokAmount, wethAmount);
+    }
+
+    /// @notice Move a matched slice of the depth reserve into the LP. No burn and no zap.
+    ///         WETH drawn is `jrokAmount * seededWeth / seededJrok`.
+    function releaseDepth(uint256 jrokAmount) external onlyRole(ADMIN_ROLE) nonReentrant {
+        if (!depthReserved) revert DepthNotReserved();
+        if (jrokAmount == 0 || jrokAmount > reservedJrok) revert NothingToRelease();
+        uint256 wethAmount = Math.mulDiv(jrokAmount, seededWeth, seededJrok);
+        if (wethAmount == 0 || wethAmount > reservedDepthWeth) revert RatioShort();
+        reservedJrok -= jrokAmount;
+        reservedDepthWeth -= wethAmount;
+        (uint256 jAdded, uint256 wAdded) = _addPair(jrokAmount, wethAmount);
+        // A position that takes a few wei less must not leave that dust where stoke can burn it.
+        if (jAdded < jrokAmount) reservedJrok += jrokAmount - jAdded;
+        if (wAdded < wethAmount) reservedDepthWeth += wethAmount - wAdded;
+        emit DepthReleased(jAdded, wAdded);
     }
 
     // ------------------------------------------------------------ inflows
@@ -329,7 +371,8 @@ contract Furnace is IFurnace, AccessControlUpgradeable, ReentrancyGuardUpgradeab
         );
 
         uint256 w = _freeWeth();
-        uint256 j = jrok.balanceOf(address(this));
+        uint256 jBal = jrok.balanceOf(address(this));
+        uint256 j = jBal > reservedJrok ? jBal - reservedJrok : 0;
         if (w == 0 && j == 0) revert NothingToStoke();
 
         uint256 bps = deepenBps();
@@ -404,7 +447,7 @@ contract Furnace is IFurnace, AccessControlUpgradeable, ReentrancyGuardUpgradeab
 
     function _freeWeth() internal view returns (uint256) {
         uint256 bal = weth.balanceOf(address(this));
-        uint256 held = reservedPayoutWeth + reserveWeth;
+        uint256 held = reservedPayoutWeth + reserveWeth + reservedDepthWeth;
         return bal > held ? bal - held : 0;
     }
 
@@ -451,6 +494,27 @@ contract Furnace is IFurnace, AccessControlUpgradeable, ReentrancyGuardUpgradeab
             b = (b * b) / 1e18;
         }
         return d < 0 ? (BPS * 1e18) / ratio : (ratio * BPS) / 1e18;
+    }
+
+    /// @dev Add both legs at the amounts given. Reverts if the position manager refuses, so a release cannot drop its reserve.
+    function _addPair(uint256 j, uint256 w) internal returns (uint256 jAdded, uint256 wAdded) {
+        (address t0, ) = _sorted();
+        (uint256 a0, uint256 a1) = t0 == address(jrok) ? (j, w) : (w, j);
+        jrok.forceApprove(address(positionManager), j);
+        IERC20(address(weth)).forceApprove(address(positionManager), w);
+        (, uint256 used0, uint256 used1) = positionManager.increaseLiquidity(
+            INonfungiblePositionManager.IncreaseLiquidityParams({
+                tokenId: lpTokenId,
+                amount0Desired: a0,
+                amount1Desired: a1,
+                amount0Min: (a0 * (BPS - ZAP_SLIPPAGE_BPS)) / BPS,
+                amount1Min: (a1 * (BPS - ZAP_SLIPPAGE_BPS)) / BPS,
+                deadline: block.timestamp
+            })
+        );
+        (jAdded, wAdded) = t0 == address(jrok) ? (used0, used1) : (used1, used0);
+        totalDeepenedJrok += jAdded;
+        totalDeepenedWeth += wAdded;
     }
 
     function _zapAndDeepen(uint256 j, uint256 w, uint256 minJrokPerWeth, uint256 minWethPerJrok)

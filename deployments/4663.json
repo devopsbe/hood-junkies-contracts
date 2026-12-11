@@ -15,14 +15,15 @@
     "Staking": "0xAfA4b49ae0C8ea88a2Bd86dd3C7F7C44d5860990",
     "Furnace": "0x8dB340841C69ea397656293971e03Fa0AF831c9F",
     "SaleSplitter": "0xBDb2Aa5f49244c94145e2Dc5396099E7dFdD41e6",
-    "NFT": "0x25A44b169cd2956c003B743C804a2811b393C4Bf"
+    "NFT": "0x25A44b169cd2956c003B743C804a2811b393C4Bf",
+    "JunkieVault": "0x251e0D616071F85a93e73da7C17138108c8015F0"
   },
   "implementations": {
-    "JROKToken": "0x7F6BAE0D945B84Ce2565Cce275C5B8D6a8EA3868",
-    "EmissionsManager": "0xE0c5eE334da5415Eb0245DE7be551F6f3A9FAcC6",
-    "JunkieRegistry": "0xF84B1843ac17AD3Fa1b971E824E661B0A39b88eF",
-    "Staking": "0x6567e6F6b43ED60935e22b521f97Fc4d65A627C9",
-    "Furnace": "0xC21E95781EE36b03F460E65a8C6b8DD4842C0bc0"
+    "JROKToken": "0xE76200F25D0aCa887953A8D75666E1C9fA086734",
+    "EmissionsManager": "0x14Bb4C27Fc156c20669BB8E3864FB180aD2cf8e2",
+    "JunkieRegistry": "0x07b5e9A9c673b53FF2E5EF9E605786C10897f483",
+    "Staking": "0xc6DE442C7607efD0ecAcaf01247D047E0BF5EbC7",
+    "Furnace": "0x11ee4f051F76b48bA342f9F15464676e8093efD3"
   },
   "payees": {
     "glyph": "0xc7b88e0d49970607275aa138ce85f5d60b6fa52a",
@@ -35,7 +36,15 @@
     "weth": "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
     "swapRouter": "0xcaf681a66d020601342297493863e78c959e5cb2",
     "positionManager": "0x73991a25c818bf1f1128deaab1492d45638de0d3",
-    "ogPipes": "0x57cb60aac5cbd9ce307f589f2e681e42064b7378",
+    "ogPipes": "0x8ceb4025d3d36cf9404544f8a1089e65389db1df",
     "seaDrop": "0x00005EA00Ac477B1030CE78506496e8C2dE24bf5"
+  },
+  "launched": {
+    "stakingStartTime": "2026-11-23T03:18:31.000Z",
+    "pool": "0xB6A3c4a7639aAd8329BDa0b0AC73af83D1423436",
+    "lpTokenId": "1639319",
+    "seedJrok": "2724000",
+    "seedEth": "0.077",
+    "operatorListId": "107"
   }
 }

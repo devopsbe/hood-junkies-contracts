@@ -50,6 +50,10 @@ interface IJunkieWalletInit {
     ) external;
 }
 
+interface IJROKMover {
+    function moveBetween(address from, address to, uint256 amount) external;
+}
+
 interface IEmissionsManager {
     function previewRewards(
         address user,
@@ -68,6 +72,11 @@ interface IEmissionsManager {
     function overdriveAttemptCost(uint256 tokenId, uint256 nextLevel) external view returns (uint256);
     function overdriveBonusBps(uint256 level) external pure returns (uint256);
     function isRarityAssigned(uint256 tokenId) external view returns (bool);
+    function registry() external view returns (address);
+}
+
+interface IFactionDraft {
+    function draftFactionForStaker(uint256 tokenId, uint8 faction, address staker) external returns (uint256);
 }
 
 /**
@@ -209,6 +218,7 @@ contract Staking is
     event Erc20BoosterSet(uint256 indexed index, address token, uint256 threshold, bool active);
     event OgPipesSet(address indexed pipes);
     event OverdriveRequested(uint256 indexed tokenId, uint256 nextLevel, uint256 cost, uint256 successBps);
+    event JrokMoved(address indexed staker, uint256 indexed fromId, uint256 indexed toId, uint256 amount);
     event OverdriveSettled(uint256 indexed tokenId, uint256 nextLevel, bool success, uint256 roll);
     event LevelAuraSet(uint256 indexed tokenId, uint8 auraId);
 
@@ -233,6 +243,9 @@ contract Staking is
     error AuraNotUnlocked();
     error RarityNotAssigned();
     error AlreadySet();
+    error SameJunkie();
+    error ZeroAmount();
+    error StashTooLow();
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -425,12 +438,17 @@ contract Staking is
         emit Unstaked(msg.sender, tokenId, block.timestamp);
     }
 
+    /// @notice Burn from this Junkie Wallet to skip the unstake delay. Paid before the claim,
+    ///         so rewards cooked in this call neither raise the fee nor cover it.
     function rushUnstake(uint256 tokenId) external nonReentrant whenNotPaused {
         StakeInfo storage info = stakes[msg.sender][tokenId];
         if (!info.isStaked) revert NotStaked();
 
+        address wallet = tokenBoundAccounts[tokenId];
+        if (wallet == address(0)) revert WalletNotSet();
         uint256 cost = rushUnstakeCost(tokenId);
-        IERC20(jrokToken).safeTransferFrom(msg.sender, BURN_ADDRESS, cost);
+        if (IERC20(jrokToken).balanceOf(wallet) < cost) revert StashTooLow();
+        IJROKMover(jrokToken).moveBetween(wallet, BURN_ADDRESS, cost);
 
         _claimRewards(msg.sender, tokenId);
         _finalizeUnstake(msg.sender, tokenId);
@@ -471,6 +489,31 @@ contract Staking is
         }
     }
 
+    /// @notice Same 48h–96h save, paid from the Junkie Wallet. No approval and no 2% fee.
+    ///         Claims first, so the open cook can cover the fee and pays at the old stash.
+    function saveStreakFromWallet(uint256[] calldata tokenIds) external nonReentrant whenNotPaused {
+        if (furnace == address(0)) revert ZeroAddress();
+        for (uint256 i = 0; i < tokenIds.length; i++) {
+            uint256 tokenId = tokenIds[i];
+            StakeInfo storage info = stakes[msg.sender][tokenId];
+            if (!info.isStaked) revert NotStaked();
+            if (info.unstakeRequestedAt != 0) revert UnstakePending();
+            address wallet = tokenBoundAccounts[tokenId];
+            if (wallet == address(0)) revert WalletNotSet();
+
+            _claimRewards(msg.sender, tokenId);
+            uint256 fee = STREAK_SAVE_DAYS
+                * IEmissionsManager(emissionsManager).boostedDailyRate(tokenId, _durationAt(msg.sender, tokenId, block.timestamp));
+            if (fee > 0) {
+                if (IERC20(jrokToken).balanceOf(wallet) < fee) revert StashTooLow();
+                IJROKMover(jrokToken).moveBetween(wallet, furnace, fee);
+                _snapshot(tokenId);
+            }
+            _punch(tokenId, true);
+            emit StreakSaved(tokenId, fee);
+        }
+    }
+
     /// @notice Burn to skip the unstake delay. Base × rarity weight × live Junkie-wallet stash tier.
     ///         Read before the rush claim, so the payout in this transaction does not raise the fee.
     function rushUnstakeCost(uint256 tokenId) public view returns (uint256) {
@@ -507,7 +550,49 @@ contract Staking is
         multiplierBps = IEmissionsManager(emissionsManager).overdriveBonusBps(nextLevel);
     }
 
-    /// @notice Pay the Furnace for the next overdrive level. The roll is locked to block.number + 2.
+    /// @notice Move JROK from one trapped Junkie to another of the same holder. No 2% fee.
+    ///         Claims both first so the open window pays at the old stash.
+    function transferJrokToJunkie(uint256 fromId, uint256 toId, uint256 amount) external nonReentrant whenNotPaused {
+        if (fromId == toId) revert SameJunkie();
+        if (amount == 0) revert ZeroAmount();
+        if (tokenStaker[fromId] != msg.sender || tokenStaker[toId] != msg.sender) revert NotStaked();
+        StakeInfo storage fromInfo = stakes[msg.sender][fromId];
+        StakeInfo storage toInfo = stakes[msg.sender][toId];
+        if (!fromInfo.isStaked || !toInfo.isStaked) revert NotStaked();
+        if (fromInfo.unstakeRequestedAt != 0 || toInfo.unstakeRequestedAt != 0) revert UnstakePending();
+
+        _claimRewards(msg.sender, fromId);
+        _claimRewards(msg.sender, toId);
+
+        address fromWallet = tokenBoundAccounts[fromId];
+        address toWallet = tokenBoundAccounts[toId];
+        if (fromWallet == address(0) || toWallet == address(0)) revert WalletNotSet();
+        IJROKMover(jrokToken).moveBetween(fromWallet, toWallet, amount);
+        _snapshot(fromId);
+        _snapshot(toId);
+        emit JrokMoved(msg.sender, fromId, toId, amount);
+    }
+
+    /// @notice Claim or switch this trapped Junkie's clique, paid from its Junkie Wallet to the Furnace.
+    ///         No 2% exit fee. Claims first, so the open window pays at the old stash.
+    function draftFactionFromWallet(uint256 tokenId, uint8 faction) external nonReentrant whenNotPaused {
+        if (furnace == address(0)) revert ZeroAddress();
+        StakeInfo storage info = stakes[msg.sender][tokenId];
+        if (!info.isStaked) revert NotStaked();
+        if (info.unstakeRequestedAt != 0) revert UnstakePending();
+        address wallet = tokenBoundAccounts[tokenId];
+        if (wallet == address(0)) revert WalletNotSet();
+
+        _claimRewards(msg.sender, tokenId);
+        address junkieRegistry = IEmissionsManager(emissionsManager).registry();
+        uint256 cost = IFactionDraft(junkieRegistry).draftFactionForStaker(tokenId, faction, msg.sender);
+        if (IERC20(jrokToken).balanceOf(wallet) < cost) revert StashTooLow();
+        IJROKMover(jrokToken).moveBetween(wallet, furnace, cost);
+        _snapshot(tokenId);
+    }
+
+    /// @notice Pay the Furnace from this Junkie Wallet for the next overdrive level.
+    ///         The roll is locked to block.number + 2. No 2% exit fee.
     function requestOverdriveUpgrade(uint256 tokenId) external nonReentrant whenNotPaused {
         if (furnace == address(0)) revert ZeroAddress();
         StakeInfo storage info = stakes[msg.sender][tokenId];
@@ -516,12 +601,17 @@ contract Staking is
         if (overdriveRequestBlock[tokenId] != 0) revert OverdrivePending();
         uint256 level = overdriveLevel[tokenId];
         if (level >= OVERDRIVE_MAX_LEVEL) revert MaxOverdriveLevelReached();
+
+        _claimRewards(msg.sender, tokenId);
         if (jrokBalanceSnapshot[tokenId] < OVERDRIVE_MIN_SNAPSHOT) revert SnapshotBelowTier();
 
         uint256 nextLevel = level + 1;
         uint256 cost = IEmissionsManager(emissionsManager).overdriveAttemptCost(tokenId, nextLevel);
         uint256 chance = _overdriveChance(nextLevel);
-        IERC20(jrokToken).safeTransferFrom(msg.sender, furnace, cost);
+        address wallet = tokenBoundAccounts[tokenId];
+        if (wallet == address(0)) revert WalletNotSet();
+        IJROKMover(jrokToken).moveBetween(wallet, furnace, cost);
+        _snapshot(tokenId);
 
         overdriveRequestBlock[tokenId] = block.number + 2;
         _pendingNextLevel[tokenId] = nextLevel;

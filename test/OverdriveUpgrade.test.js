@@ -107,7 +107,9 @@ describe("Overdrive upgrade", function () {
     await junkieRegistry.setTokenRarity(1, 0);
     await nft.mintId(user1.address, 1);
     await staking.startStaking();
-    await jrok.mint(await staking.getTBA(1), E(25000));
+    await jrok.setMover(await staking.getAddress());
+    // 505,000 covers four Common attempts (480,000) and leaves the 25,000 gate in place.
+    await jrok.mint(await staking.getTBA(1), E(505000));
     await nft.connect(user1).approve(await staking.getAddress(), 1);
     await staking.connect(user1).stake(1);
     await jrok.mint(user1.address, E(600000));
@@ -139,12 +141,18 @@ describe("Overdrive upgrade", function () {
     expect(await emissions.CLOCK_BONUS_BPS()).to.equal(5000n);
   });
 
-  it("pulls the attempt cost from the staker into the Furnace", async function () {
+  it("pulls the attempt cost from the Junkie Wallet into the Furnace", async function () {
+    const wallet = await staking.getTBA(1);
+    const holderBefore = await jrok.balanceOf(user1.address);
+    const walletBefore = await jrok.balanceOf(wallet);
     const before = await jrok.balanceOf(furnace.address);
     await expect(staking.connect(user1).requestOverdriveUpgrade(1))
       .to.emit(staking, "OverdriveRequested")
       .withArgs(1, 1, E(48000), 9000);
+    expect(await jrok.balanceOf(user1.address)).to.equal(holderBefore);
     expect((await jrok.balanceOf(furnace.address)) - before).to.equal(E(48000));
+    expect(walletBefore - (await jrok.balanceOf(wallet))).to.be.closeTo(E(48000), E(1));
+    expect(await staking.jrokBalanceSnapshot(1)).to.be.gte(E(25000));
     const hashBlock = await staking.overdriveRequestBlock(1);
     expect(hashBlock).to.equal(BigInt(await ethers.provider.getBlockNumber()) + 2n);
   });
@@ -302,12 +310,13 @@ describe("Overdrive upgrade", function () {
     const before = await jrok.balanceOf(wallet);
     await time.increase(10 * DAY);
     await staking.connect(user1).requestOverdriveUpgrade(1);
+    // The request claims the open window, then pulls 48,000. Net change is rewards minus that cost.
+    const net = (await jrok.balanceOf(wallet)) - before;
+    const cooked = net + E(48000);
+    expect(cooked).to.be.gte(E(1200));
+    expect(cooked).to.be.lt(E(1201));
     await settle(1, true);
     await staking.connect(user1).claimRewards(1);
-    // 10 days at 120 a day (60 × 2 stash tier), not at the level-1 rate of 150
-    const paid = (await jrok.balanceOf(wallet)) - before;
-    expect(paid).to.be.gte(E(1200));
-    expect(paid).to.be.lt(E(1201));
   });
 
   it("treats a roll older than 256 blocks as a loss", async function () {
@@ -328,8 +337,7 @@ describe("Overdrive upgrade", function () {
     await junkieRegistry.setTokenRarity(1, 3);
     const q = await staking.getOverdriveQuote(1);
     expect(q.cost).to.equal(E(480000));
-    await jrok.mint(user1.address, E(480000));
-    await jrok.connect(user1).approve(await staking.getAddress(), E(1000000));
+    await jrok.mint(await staking.getTBA(1), E(480000));
     const before = await jrok.balanceOf(furnace.address);
     await staking.connect(user1).requestOverdriveUpgrade(1);
     expect((await jrok.balanceOf(furnace.address)) - before).to.equal(E(480000));

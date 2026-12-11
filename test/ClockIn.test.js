@@ -6,7 +6,7 @@ const H = 3600;
 const E = (n) => ethers.parseEther(String(n));
 
 describe("Clock-in streak", function () {
-  let staking, emissions, jrok, nft;
+  let staking, emissions, jrok, nft, junkieRegistry;
   let owner, user1, user2, furnace;
 
   async function punch(times, gapHours = 24) {
@@ -26,7 +26,7 @@ describe("Clock-in streak", function () {
     jrok = await upgrades.deployProxy(JROKToken, [owner.address], { initializer: "initialize", kind: "uups" });
 
     const JunkieRegistry = await ethers.getContractFactory("JunkieRegistry");
-    const junkieRegistry = await upgrades.deployProxy(
+    junkieRegistry = await upgrades.deployProxy(
       JunkieRegistry,
       [owner.address, await nft.getAddress()],
       { initializer: "initialize", kind: "uups" }
@@ -146,5 +146,76 @@ describe("Clock-in streak", function () {
     await jrok.mint(user1.address, E(1000));
     await jrok.connect(user1).approve(await staking.getAddress(), E(1000));
     await expect(staking.connect(user1).saveStreak([1])).to.be.revertedWithCustomError(staking, "TooLate");
+  });
+
+  it("saveStreakFromWallet pays 120 from the Junkie Wallet and leaves the holder alone", async function () {
+    await jrok.setMover(await staking.getAddress());
+    const wallet = await staking.tokenBoundAccounts(1);
+    await punch(2);
+    await time.increase(60 * H);
+    await staking.connect(user1).claimRewards(1);
+    // Stay under the 500 stash tier, or the save stops being the bare 120.
+    const cooked = await jrok.balanceOf(wallet);
+    await junkieRegistry.setTokenRarity(2, 0);
+    await nft.mintId(user1.address, 2);
+    await nft.connect(user1).approve(await staking.getAddress(), 2);
+    await staking.connect(user1).stake(2);
+    await staking.connect(user1).transferJrokToJunkie(1, 2, cooked - E(200));
+
+    const holderBefore = await jrok.balanceOf(user1.address);
+    await staking.connect(user1).saveStreakFromWallet([1]);
+
+    expect(await jrok.balanceOf(furnace.address)).to.equal(E(120));
+    expect(await jrok.balanceOf(user1.address)).to.equal(holderBefore);
+    expect(await staking.clockStreak(1)).to.equal(3n);
+    expect(await staking.jrokBalanceSnapshot(1)).to.equal(await jrok.balanceOf(wallet));
+  });
+
+  it("claims the open cook into the Junkie Wallet before charging the save", async function () {
+    await jrok.setMover(await staking.getAddress());
+    const wallet = await staking.tokenBoundAccounts(1);
+    await staking.connect(user1).clockIn([1]);
+    await time.increase(60 * H);
+    const pending = await staking.calculateRewards(user1.address, 1);
+    expect(await jrok.balanceOf(wallet)).to.equal(0n);
+    expect(pending).to.be.gt(E(120));
+
+    await expect(staking.connect(user1).saveStreakFromWallet([1])).to.emit(staking, "RewardsClaimed");
+
+    expect(await jrok.balanceOf(furnace.address)).to.equal(E(120));
+    // The save transaction itself cooks a little more than the read above.
+    expect((await jrok.balanceOf(wallet)) + E(120)).to.be.closeTo(pending, E(1));
+    expect(await staking.jrokBalanceSnapshot(1)).to.equal(await jrok.balanceOf(wallet));
+  });
+
+  it("a short Junkie Wallet reverts and the streak stays", async function () {
+    await jrok.setMover(await staking.getAddress());
+    await junkieRegistry.setTokenRarity(2, 0);
+    await nft.mintId(user1.address, 2);
+    await nft.connect(user1).approve(await staking.getAddress(), 2);
+    await staking.connect(user1).stake(2);
+
+    await staking.connect(user1).clockIn([1]);
+    await time.increase(60 * H);
+    await staking.connect(user1).claimRewards(1);
+    const wallet = await staking.tokenBoundAccounts(1);
+    const bal = await jrok.balanceOf(wallet);
+    await staking.connect(user1).transferJrokToJunkie(1, 2, bal - E(10));
+
+    const streak = await staking.clockStreak(1);
+    await expect(staking.connect(user1).saveStreakFromWallet([1])).to.be.revertedWithCustomError(staking, "StashTooLow");
+    expect(await staking.clockStreak(1)).to.equal(streak);
+  });
+
+  it("saveStreakFromWallet reverts at 30h and at 100h", async function () {
+    await jrok.setMover(await staking.getAddress());
+    await jrok.mint(await staking.tokenBoundAccounts(1), E(1000));
+    await staking.connect(user1).clockIn([1]);
+
+    await time.increase(30 * H);
+    await expect(staking.connect(user1).saveStreakFromWallet([1])).to.be.revertedWithCustomError(staking, "TooSoon");
+
+    await time.increase(70 * H);
+    await expect(staking.connect(user1).saveStreakFromWallet([1])).to.be.revertedWithCustomError(staking, "TooLate");
   });
 });

@@ -156,11 +156,10 @@ const OWNABLE = ["function owner() view returns (address)", "function transferOw
     await k.staking.connect(minter).stake(1);
 
     const wallet = await k.staking.tokenBoundAccounts(1);
-    await giveJrok(wallet, E(25_000));
-    await k.staking.connect(minter).claimRewards(1);
     const cost = await k.emissions.overdriveAttemptCost(1, 1);
-    await giveJrok(minter.address, cost);
-    await k.jrok.connect(minter).approve(info.contracts.Staking, cost);
+    await giveJrok(wallet, E(25_000) + cost);
+    await k.staking.connect(minter).claimRewards(1);
+    await k.jrok.connect(admin).setMover(info.contracts.Staking);
     const from = await ethers.provider.getBlockNumber();
     await k.staking.connect(minter).requestOverdriveUpgrade(1);
     await helpers.mine(3);

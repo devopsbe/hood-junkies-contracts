@@ -64,6 +64,7 @@ describe("Closed loop: wallet locks, snapshot, fee → Furnace, rush → dead", 
     await jrok.grantRole(await jrok.MINTER_ROLE(), await emissions.getAddress());
     await jrok.grantRole(await jrok.MINTER_ROLE(), owner.address);
     await staking.setFurnace(await furnace.getAddress());
+    await jrok.setMover(await staking.getAddress());
 
     await junkieRegistry.setTokenRarityBatch([1, 2], [0, 0]);
     await nft.mintId(user1.address, 1);
@@ -148,16 +149,28 @@ describe("Closed loop: wallet locks, snapshot, fee → Furnace, rush → dead", 
     expect(await staking.jrokBalanceSnapshot(1)).to.equal(await jrok.balanceOf(wallet));
   });
 
-  it("rush unstake burns the quoted JROK from the EOA to 0xdead", async function () {
-    await stake(1);
+  it("rush unstake burns the quoted JROK from the Junkie Wallet to 0xdead", async function () {
+    const wallet = await stake(1);
+    await jrok.mint(wallet, ethers.parseEther("5000"));
     const cost = await staking.rushUnstakeCost(1);
-    expect(cost).to.equal(await emissions.RUSH_UNSTAKE_COST());
-    await jrok.mint(user1.address, cost);
-    await jrok.connect(user1).approve(await staking.getAddress(), cost);
+    expect(cost).to.equal(((await emissions.RUSH_UNSTAKE_COST()) * 15_000n) / 10_000n);
+    await jrok.mint(user1.address, ethers.parseEther("10000"));
 
     await staking.connect(user1).rushUnstake(1);
     expect(await jrok.balanceOf(DEAD)).to.equal(cost);
+    expect(await jrok.balanceOf(user1.address)).to.equal(ethers.parseEther("10000"));
+    expect(await jrok.balanceOf(wallet)).to.be.gte(ethers.parseEther("5000") - cost);
     expect(await nft.ownerOf(1)).to.equal(user1.address);
+  });
+
+  it("rush unstake reverts when the Junkie Wallet cannot cover the burn", async function () {
+    const wallet = await stake(1);
+    await jrok.mint(wallet, ethers.parseEther("100"));
+    await jrok.mint(user1.address, ethers.parseEther("10000"));
+    await jrok.connect(user1).approve(await staking.getAddress(), ethers.parseEther("10000"));
+
+    await expect(staking.connect(user1).rushUnstake(1)).to.be.revertedWithCustomError(staking, "StashTooLow");
+    expect(await nft.ownerOf(1)).to.equal(await staking.getAddress());
   });
 
   it("locks partner NFT / ERC-20 boosters while trapped, even via execute", async function () {

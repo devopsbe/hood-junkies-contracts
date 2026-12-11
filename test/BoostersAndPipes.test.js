@@ -163,7 +163,7 @@ describe("Staking boosters + OG Boon + ERC-1155", function () {
     expect(rewards).to.be.lt(ethers.parseEther("151"));
   });
 
-  it("both pipes (4.375×) are capped at the 3× total boost", async function () {
+  it("both pipes (4.375×) pay above the 3× stack cap", async function () {
     const wallet = await staking.getTBA(1);
     await pipes.mint(wallet, 1, 1);
     await pipes.mint(wallet, 2, 1);
@@ -179,8 +179,8 @@ describe("Staking boosters + OG Boon + ERC-1155", function () {
       lastClaim,
       0
     );
-    // 60 × 4.375 = 262.5, capped at 60 × 3 = 180
-    expect(rewards).to.be.gte(ethers.parseEther("180"));
-    expect(rewards).to.be.lt(ethers.parseEther("181"));
+    // 60 × 4.375 = 262.5. The pipe multiplies after the 3× clip.
+    expect(rewards).to.be.gte(ethers.parseEther("262.5"));
+    expect(rewards).to.be.lt(ethers.parseEther("263.5"));
   });
 });

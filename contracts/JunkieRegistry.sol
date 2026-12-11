@@ -87,6 +87,7 @@ contract JunkieRegistry is
     error MaxFactionSwitchesReached();
     error NotTokenOwnerOrStaker();
     error AlreadySet();
+    error NotStakingContract();
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -175,32 +176,47 @@ contract JunkieRegistry is
     }
 
     /**
-     * @notice Draft or switch faction. Cost = 2000 * 2^switchCount JROK, 100% to the Furnace.
+     * @notice Draft or switch faction from the caller's wallet. Cost = 2000 * 2^switchCount JROK, 100% to the Furnace.
      * @dev Authorized if NFT owner, or staker while NFT is escrowed in staking.
      */
     function draftFaction(uint256 tokenId, Faction faction) external nonReentrant whenNotPaused {
         if (jrokToken == address(0)) revert JrokTokenNotSet();
         if (furnace == address(0)) revert FurnaceNotSet();
+        uint256 cost = _draft(tokenId, faction, msg.sender);
+        IERC20(jrokToken).safeTransferFrom(msg.sender, address(this), cost);
+        IERC20(jrokToken).forceApprove(furnace, cost);
+        IFurnace(furnace).collectJROKFee(cost);
+    }
+
+    /// @notice Staking only. Records the draft; Staking then moves `cost` from the Junkie Wallet to the Furnace.
+    function draftFactionForStaker(uint256 tokenId, Faction faction, address staker)
+        external
+        nonReentrant
+        whenNotPaused
+        returns (uint256 cost)
+    {
+        if (msg.sender != stakingContract) revert NotStakingContract();
+        cost = _draft(tokenId, faction, staker);
+    }
+
+    function _draft(uint256 tokenId, Faction faction, address caller) internal returns (uint256 cost) {
         if (tokenId == 0 || tokenId > collectionSize) revert InvalidTokenId();
 
         address tokenOwner = IERC721(nftContract).ownerOf(tokenId);
-        bool authorized = tokenOwner == msg.sender;
+        bool authorized = tokenOwner == caller;
         if (!authorized && tokenOwner == stakingContract && stakingContract != address(0)) {
-            (,,,, bool isStaked) = IStakingForRegistry(stakingContract).stakes(msg.sender, tokenId);
+            (,,,, bool isStaked) = IStakingForRegistry(stakingContract).stakes(caller, tokenId);
             authorized = isStaked;
         }
         if (!authorized) revert NotTokenOwnerOrStaker();
 
-        if (tokenFaction[tokenId] == faction) revert AlreadyInFaction();
+        // Undrafted tokens read enum 0 by default, so the first draft may pick NULLS.
+        if (factionDraftedAt[tokenId] != 0 && tokenFaction[tokenId] == faction) revert AlreadyInFaction();
 
         uint256 switchCount = factionSwitchCount[tokenId];
         if (switchCount >= MAX_FACTION_SWITCHES) revert MaxFactionSwitchesReached();
 
-        uint256 cost = FACTION_DRAFT_BASE_COST * (2 ** switchCount);
-        IERC20(jrokToken).safeTransferFrom(msg.sender, address(this), cost);
-        IERC20(jrokToken).forceApprove(furnace, cost);
-        IFurnace(furnace).collectJROKFee(cost);
-
+        cost = FACTION_DRAFT_BASE_COST * (2 ** switchCount);
         tokenFaction[tokenId] = faction;
         factionSwitchCount[tokenId] = switchCount + 1;
         factionDraftedAt[tokenId] = block.timestamp;

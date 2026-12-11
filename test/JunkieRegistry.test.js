@@ -88,4 +88,27 @@ describe("JunkieRegistry", function () {
     expect(await jrok.balanceOf(await furnace.getAddress())).to.equal(base * 3n);
     expect(await jrok.balanceOf(await registry.getAddress())).to.equal(0n);
   });
+
+  it("first draft can claim NULLS; repeating it reverts; a switch doubles", async function () {
+    await registry.setFurnace(await furnace.getAddress());
+    await nft.mintId(user1.address, 1);
+    const base = await registry.FACTION_DRAFT_BASE_COST();
+    await jrok.mint(user1.address, base * 3n);
+    await jrok.connect(user1).approve(await registry.getAddress(), base * 3n);
+
+    await registry.connect(user1).draftFaction(1, 0); // NULLS, 2000
+    const info = await registry.getFactionInfo(1);
+    expect(info.faction).to.equal(0);
+    expect(info.draftedAt).to.be.gt(0n);
+    expect(info.nextSwitchCost).to.equal(base * 2n);
+    expect(await jrok.balanceOf(await furnace.getAddress())).to.equal(base);
+
+    await expect(registry.connect(user1).draftFaction(1, 0)).to.be.revertedWithCustomError(
+      registry,
+      "AlreadyInFaction"
+    );
+
+    await registry.connect(user1).draftFaction(1, 1); // switch → 4000
+    expect(await jrok.balanceOf(await furnace.getAddress())).to.equal(base * 3n);
+  });
 });
