@@ -84,6 +84,30 @@ describe("JROK move between Junkie Wallets", function () {
     ).to.be.revertedWithCustomError(await ethers.getContractAt("JunkieWallet", from), "StillLocked");
   });
 
+  it("keeps locked JROK out of a Junkie that unlocks sooner", async function () {
+    const DAY = 24 * 3600;
+    await network.provider.send("evm_increaseTime", [31 * DAY]);
+    await network.provider.send("evm_mine");
+    expect(await staking.isJrokUnlocked(1)).to.equal(true);
+
+    await junkieRegistry.setTokenRarity(5, 0);
+    await nft.mintId(user1.address, 5);
+    await jrok.mint(await staking.getTBA(5), E(50));
+    await nft.connect(user1).approve(await staking.getAddress(), 5);
+    await staking.connect(user1).stake(5);
+    expect(await staking.isJrokUnlocked(5)).to.equal(false);
+
+    await expect(staking.connect(user1).transferJrokToJunkie(5, 1, E(10))).to.be.revertedWithCustomError(
+      staking,
+      "JrokStillLocked"
+    );
+    await staking.connect(user1).transferJrokToJunkie(1, 5, E(10));
+
+    await network.provider.send("evm_increaseTime", [31 * DAY]);
+    await network.provider.send("evm_mine");
+    await staking.connect(user1).transferJrokToJunkie(5, 1, E(10));
+  });
+
   it("reverts for the wrong holder, an unstaked wallet, a pending unstake, itself, and zero", async function () {
     await nft.mintId(user2.address, 3);
     await junkieRegistry.setTokenRarity(3, 0);

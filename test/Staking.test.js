@@ -109,20 +109,16 @@ describe("Staking", function () {
     ).to.be.revertedWithCustomError(fresh, "NotStakingManager");
   });
 
-  it("pause blocks a new claim and a new unstake request, and unstake still finishes", async function () {
+  it("pause blocks a claim and a new stake, but a holder can still request and finish an unstake", async function () {
     await nft.connect(user1).approve(await staking.getAddress(), 1);
     await staking.connect(user1).stake(1);
-    await staking.connect(user1).requestUnstake(1);
     await staking.pause();
 
     await expect(staking.connect(user1).claimRewards(1)).to.be.revertedWithCustomError(
       staking,
       "EnforcedPause"
     );
-    await expect(staking.connect(user1).requestUnstake(1)).to.be.revertedWithCustomError(
-      staking,
-      "EnforcedPause"
-    );
+    await staking.connect(user1).requestUnstake(1);
     await nft.mintId(user1.address, 2);
     await junkieRegistry.setTokenRarity(2, 0);
     await nft.connect(user1).approve(await staking.getAddress(), 2);

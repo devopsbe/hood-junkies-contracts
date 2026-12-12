@@ -246,6 +246,7 @@ contract Staking is
     error SameJunkie();
     error ZeroAmount();
     error StashTooLow();
+    error JrokStillLocked();
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -403,7 +404,8 @@ contract Staking is
         emit Staked(msg.sender, tokenId, block.timestamp);
     }
 
-    function requestUnstake(uint256 tokenId) external nonReentrant whenNotPaused {
+    /// @notice Not pausable: a pause never stops a holder from starting an exit.
+    function requestUnstake(uint256 tokenId) external nonReentrant {
         StakeInfo storage info = stakes[msg.sender][tokenId];
         if (!info.isStaked) revert NotStaked();
         if (info.unstakeRequestedAt != 0) revert UnstakePending();
@@ -560,6 +562,8 @@ contract Staking is
         StakeInfo storage toInfo = stakes[msg.sender][toId];
         if (!fromInfo.isStaked || !toInfo.isStaked) revert NotStaked();
         if (fromInfo.unstakeRequestedAt != 0 || toInfo.unstakeRequestedAt != 0) revert UnstakePending();
+        // Locked JROK may not move into a Junkie that unlocks sooner, or it could leave early from there.
+        if (!isJrokUnlocked(fromId) && jrokUnlockAt[toId] < jrokUnlockAt[fromId]) revert JrokStillLocked();
 
         _claimRewards(msg.sender, fromId);
         _claimRewards(msg.sender, toId);
@@ -621,7 +625,8 @@ contract Staking is
 
     /// @notice Reveal the locked roll. Anyone may call. JROK stays in the Furnace either way.
     ///         Rewards up to now are paid at the old level first, so a win only pays forward.
-    function settleOverdriveUpgrade(uint256 tokenId) external nonReentrant whenNotPaused {
+    ///         Not pausable, so a pause longer than the 256-block window cannot turn paid rolls into losses.
+    function settleOverdriveUpgrade(uint256 tokenId) external nonReentrant {
         uint256 hashBlock = overdriveRequestBlock[tokenId];
         if (hashBlock == 0) revert NoOverdriveRequest();
         if (block.number <= hashBlock) revert OverdriveNotReady();

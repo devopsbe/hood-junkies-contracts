@@ -295,6 +295,15 @@ describe("Overdrive upgrade", function () {
     expect(await staking.overdriveLevel(1)).to.equal(1n);
   });
 
+  it("settles a paid roll while the contract is paused", async function () {
+    await staking.connect(user1).requestOverdriveUpgrade(1);
+    await staking.pause();
+    await mineHashBlock(1, true);
+    await staking.connect(user2).settleOverdriveUpgrade(1);
+    expect(await staking.overdriveLevel(1)).to.equal(1n);
+    expect(await staking.overdriveRequestBlock(1)).to.equal(0n);
+  });
+
   it("settles a ripe attempt inside claim", async function () {
     await staking.connect(user1).claimRewards(1);
     await staking.connect(user1).requestOverdriveUpgrade(1);

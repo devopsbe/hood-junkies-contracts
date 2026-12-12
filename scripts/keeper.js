@@ -4,7 +4,9 @@
  * Every pass (POLL_SECONDS, default 60):
  *   - settles overdrive rolls. A roll nobody settles within about 51 minutes is an automatic loss.
  *   - defends, if both spot and the 30-minute average are under half of the seed price.
- *   - stokes, once per STOKE_EVERY_HOURS (default 24).
+ *   - stokes, once per STOKE_EVERY_HOURS (default 24), unless the 30-minute average sits more than
+ *     FLOOR_PCT under the median of the averages it has seen over the last 6 hours. A stoke stamps
+ *     the emissions governor until the next one, so a price held down for half an hour must not set it.
  * FLOOR_PCT (default 5) is how far under spot the price floors sit. Widen it when the Furnace
  * holds a large inventory, because its own swaps move the price. A pass that would fail is
  * skipped without spending gas and tried again on the next one.
@@ -17,7 +19,15 @@ const { floors } = require("./lib/price");
 const LOOKBACK_BLOCKS = 28_000; // 51 minutes at about 9 blocks a second
 const LOG_CHUNK = 10_000; // the RPC refuses very wide log ranges
 const BPS = 10_000n;
+const STEADY_WINDOW_MS = 6 * 3600 * 1000;
 const why = (e) => e.revert?.name || e.shortMessage || e.message;
+
+/** True unless `average` is more than `pct`% under the median of `history` (bps samples). */
+function priceIsSteady(history, average, pct) {
+  if (history.length === 0) return true;
+  const sorted = [...history].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return average * 100n >= sorted[sorted.length >> 1] * BigInt(100 - pct);
+}
 
 /** True when spot is within `pct`% of the 30-minute average, so nobody is pushing the price right now. */
 async function priceIsCalm(furnace, pct) {
@@ -115,6 +125,7 @@ async function main() {
   const stokeEveryMs = Number(process.env.STOKE_EVERY_HOURS || 24) * 3600 * 1000;
   const furnace = (await attach(info)).furnace;
   const pending = new Set();
+  const samples = [];
   let nextBlock = Math.max((await ethers.provider.getBlockNumber()) - LOOKBACK_BLOCKS, info.endBlock);
   let nextStokeAt = 0;
   console.log(`Keeper ${signer.address} running. Floors ${pct}% under spot, stoke every ${stokeEveryMs / 3600000}h.`);
@@ -125,10 +136,18 @@ async function main() {
       await settleOverdrives(info, signer, pending, nextBlock, head);
       nextBlock = head + 1;
       if ((await furnace.lpTokenId()) !== 0n) {
+        const now = Date.now();
+        const average = await furnace.twapPriceBps();
+        samples.push({ at: now, bps: average });
+        while (samples[0].at < now - STEADY_WINDOW_MS) samples.shift();
+
         await defendOnce(info, signer, pct);
-        if (Date.now() >= nextStokeAt) {
+        if (now >= nextStokeAt) {
           // A skipped stoke (nothing to do, or the price is being pushed) is tried again in 10 minutes.
-          nextStokeAt = Date.now() + ((await stokeOnce(info, signer, pct)) ? stokeEveryMs : 600_000);
+          let stoked = false;
+          if (priceIsSteady(samples.map((s) => s.bps), average, pct)) stoked = await stokeOnce(info, signer, pct);
+          else console.log(`Stoke skipped: the 30-minute average is more than ${pct}% under the 6-hour median.`);
+          nextStokeAt = now + (stoked ? stokeEveryMs : 600_000);
         }
       }
     } catch (e) {
@@ -140,4 +159,4 @@ async function main() {
 
 if (require.main === module) cli(main);
 
-module.exports = { stokeOnce, defendOnce, settleOverdrives, assertKeeperKey, priceIsCalm };
+module.exports = { stokeOnce, defendOnce, settleOverdrives, assertKeeperKey, priceIsCalm, priceIsSteady };

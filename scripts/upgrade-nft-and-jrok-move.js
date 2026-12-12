@@ -9,53 +9,42 @@ const fs = require("fs");
 const { ethers, upgrades, network } = require("hardhat");
 const { loadDeployment, deploymentFile } = require("./lib/stack");
 
-const STEP = 50_000;
-const LOOKBACK = 3_000_000;
+const BATCH = 50;
 
+async function inBatches(items, fn) {
+  const out = [];
+  for (let i = 0; i < items.length; i += BATCH) out.push(...(await Promise.all(items.slice(i, i + BATCH).map(fn))));
+  return out;
+}
+
+/** Every token id in the collection whose staker is set, which Staking clears on unstake. */
 async function trappedIds(staking) {
-  const latest = await ethers.provider.getBlockNumber();
-  const from = Math.max(0, latest - LOOKBACK);
-  const topic = staking.interface.getEvent("Staked").topicHash;
-  const address = await staking.getAddress();
-  const ids = new Set();
-  for (let start = from; start <= latest; start += STEP) {
-    const logs = await ethers.provider.getLogs({
-      address,
-      topics: [topic],
-      fromBlock: start,
-      toBlock: Math.min(start + STEP - 1, latest),
-    });
-    for (const log of logs) ids.add(staking.interface.parseLog(log).args.tokenId);
-  }
-  const trapped = [];
-  for (const id of ids) {
-    const user = await staking.tokenStaker(id);
-    if (user === ethers.ZeroAddress) continue;
-    if ((await staking.stakes(user, id)).isStaked) trapped.push(id);
-  }
-  if (trapped.length === 0) throw new Error("No trapped Junkies in the lookback window.");
+  const registry = await ethers.getContractAt("JunkieRegistry", (await loadDeployment()).contracts.JunkieRegistry);
+  const ids = Array.from({ length: Number(await registry.collectionSize()) }, (_, i) => BigInt(i + 1));
+  const stakers = await inBatches(ids, (id) => staking.tokenStaker(id));
+  const trapped = ids.filter((_, i) => stakers[i] !== ethers.ZeroAddress);
+  if (trapped.length === 0) throw new Error("No trapped Junkies.");
   return trapped;
 }
 
-async function readTrap(staking, emissions, jrok) {
+/** @param {bigint[]} [ids] read only these Junkies; defaults to every trapped one */
+async function readTrap(staking, emissions, jrok, ids) {
   const now = BigInt((await ethers.provider.getBlock("latest")).timestamp);
-  const rows = [];
-  for (const id of await trappedIds(staking)) {
+  return inBatches(ids || (await trappedIds(staking)), async (id) => {
     const user = await staking.tokenStaker(id);
-    const info = await staking.stakes(user, id);
-    const cum = await staking.cumulativeStakeDuration(user, id);
-    const wallet = await staking.tokenBoundAccounts(id);
-    rows.push({
-      id,
-      user,
-      wallet,
-      rate: await emissions.boostedDailyRate(id, cum + (now - info.stakedAt)),
-      balance: await jrok.balanceOf(wallet),
-      snapshot: await staking.jrokBalanceSnapshot(id),
-      unlock: await staking.jrokUnlockAt(id),
-    });
-  }
-  return rows;
+    const [info, cum, wallet, snapshot, unlock] = await Promise.all([
+      staking.stakes(user, id),
+      staking.cumulativeStakeDuration(user, id),
+      staking.tokenBoundAccounts(id),
+      staking.jrokBalanceSnapshot(id),
+      staking.jrokUnlockAt(id),
+    ]);
+    const [rate, balance] = await Promise.all([
+      emissions.boostedDailyRate(id, cum + (now - info.stakedAt)),
+      jrok.balanceOf(wallet),
+    ]);
+    return { id, user, wallet, rate, balance, snapshot, unlock };
+  });
 }
 
 function assertSame(before, after, fields) {
@@ -170,4 +159,4 @@ if (process.argv.join(" ").includes("upgrade-nft-and-jrok-move")) {
     });
 }
 
-module.exports = { readTrap, assertSame, runUpgrade };
+module.exports = { readTrap, assertSame, runUpgrade, trappedIds };
